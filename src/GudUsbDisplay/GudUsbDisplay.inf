@@ -1,0 +1,84 @@
+;
+; GudUsbDisplay.inf - indirect display driver for GUD (Generic USB Display) devices
+;
+
+[Version]
+PnpLockDown=1
+Signature="$Windows NT$"
+ClassGUID = {4D36E968-E325-11CE-BFC1-08002BE10318}
+Class = Display
+ClassVer = 2.0
+Provider=%ManufacturerName%
+CatalogFile=GudUsbDisplay.cat
+DriverVer= ; set by stampinf
+
+[Manufacturer]
+%ManufacturerName%=Standard,NT$ARCH$.10.0...18362
+
+; Vendor ids as in the id table of the Linux driver (drivers/gpu/drm/gud/gud_drv.c):
+; 1d50:614d, 16d0:10a9, 1209:4fb3, each restricted to vendor specific interfaces (class ff).
+;
+; Matching uses compatible ids on purpose. The hardware id USB\VID_1D50&PID_614D would also match the parent of a
+; composite device and take away its other functions (serial port, HID...), and the interface number (MI_xx) differs
+; between devices. As compatible ids carry no product id, the driver checks the GUD descriptor and refuses to start on
+; anything else. Vendor supplied drivers match by hardware id and therefore always win over this INF.
+[Standard.NT$ARCH$.10.0...18362]
+%DeviceName%=GudUsbDisplay_Install, USB\COMPAT_VID_1D50&Class_FF
+%DeviceName%=GudUsbDisplay_Install, USB\COMPAT_VID_16D0&Class_FF
+%DeviceName%=GudUsbDisplay_Install, USB\COMPAT_VID_1209&Class_FF
+
+[SourceDisksFiles]
+GudUsbDisplay.dll=1
+
+[SourceDisksNames]
+1 = %DiskName%
+
+; =================== UMDF Device ==================================
+
+[GudUsbDisplay_Install.NT]
+CopyFiles=UMDriverCopy
+
+[GudUsbDisplay_Install.NT.hw]
+AddReg = GudUsbDisplay_HardwareDeviceSettings
+
+[GudUsbDisplay_HardwareDeviceSettings]
+HKR,, "UpperFilters",  %REG_MULTI_SZ%, "IndirectKmd"
+HKR, "WUDF", "DeviceGroupId", %REG_SZ%, "GudUsbDisplayGroup"
+
+[GudUsbDisplay_Install.NT.Services]
+AddService=WUDFRd,0x000001fa,WUDFRD_ServiceInstall
+
+[WUDFRD_ServiceInstall]
+DisplayName = %WudfRdDisplayName%
+ServiceType  = 1
+StartType    = 3
+ErrorControl = 1
+ServiceBinary = %12%\WUDFRd.sys
+
+[GudUsbDisplay_Install.NT.Wdf]
+UmdfDispatcher=NativeUSB
+UmdfService=GudUsbDisplay,GudUsbDisplay_Service
+UmdfServiceOrder=GudUsbDisplay
+UmdfKernelModeClientPolicy = AllowKernelModeClients
+
+[GudUsbDisplay_Service]
+UmdfLibraryVersion=$UMDFVERSION$
+ServiceBinary=%12%\UMDF\GudUsbDisplay.dll
+UmdfExtensions = IddCx0102
+
+[DestinationDirs]
+UMDriverCopy=12,UMDF ; copy to drivers\umdf
+
+[UMDriverCopy]
+GudUsbDisplay.dll
+
+; =================== Generic ==================================
+
+[Strings]
+ManufacturerName="GUD USB Display"
+DiskName = "GUD USB Display Installation Disk"
+DeviceName="GUD USB Display"
+WudfRdDisplayName="Windows Driver Foundation - User-mode Driver Framework Reflector"
+
+REG_MULTI_SZ  = 0x00010000
+REG_SZ        = 0x00000000

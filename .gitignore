@@ -1,0 +1,14 @@
+/out/
+.vs/
+x64/
+ARM64/
+Debug/
+Release/
+*.user
+*.obj
+*.pdb
+*.cat
+*.cer
+*.pfx
+*.pvk
+*.zip

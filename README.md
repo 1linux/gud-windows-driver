@@ -1,0 +1,93 @@
+# GUD USB Display driver for Windows
+
+Use [GUD (Generic USB Display)](https://github.com/notro/gud) devices as monitors on Windows. Linux has a driver for them in
+the kernel, this is the counterpart for Windows 10 and 11.
+
+Plug the display in and it appears as a normal monitor in the Windows display settings. No helper program is needed.
+
+Tested with a [Thumby running thumby-usb-display](https://github.com/1linux/thumby-usb-display) (72x40, 1 bit) on Windows 11.
+Other GUD devices, such as a Raspberry Pi with the GUD image, should work but have not been tested yet. Reports are welcome.
+
+## Install
+
+1. Download the ZIP file from [Releases](../../releases) and **extract it**.
+2. Double-click `install.cmd` and confirm the administrator prompt.
+3. Plug in the display.
+
+`uninstall.cmd` removes the driver and the certificate again.
+
+Requirements: x64 PC, Windows 10 version 1903 or later. Test mode is not needed.
+
+### About the certificate
+
+The driver is not signed by Microsoft. Windows only installs drivers with a trusted signature, so `install.ps1`
+
+1. creates a certificate that exists only on your PC,
+2. adds it to *Trusted Root Certification Authorities* and *Trusted Publishers* of the PC,
+3. signs the driver with it and deletes the private key.
+
+No certificate is shared between PCs, and nothing else can be signed with yours afterwards. The certificate is called
+*GUD USB Display (self-signed on this PC)*.
+
+**Smart App Control** (Windows 11) will probably block the driver. The installer stops if it is on. On PCs managed by a
+company, policies may forbid self-signed drivers.
+
+## What it does
+
+- Reads resolution, pixel format, EDID and connector state from the device, nothing is specific to one model.
+- Runs one instance per device.
+- Sends only changed areas, LZ4 compressed if the device supports it.
+- Follows the connector state: three queries right after plugging in like Linux, one after 2.5 seconds, then one every
+  10 seconds, if the device asks for polling. The query after 2.5 seconds is for devices that report "disconnected" at
+  first, such as the Thumby since firmware 0.5.
+- **Small displays:** Windows does not accept very small monitors. For displays below 640x480 the driver offers integer
+  multiples and scales them down. A 72x40 display is offered as 288x160 up to 1728x960, 864x480 by default. The larger the
+  desktop, the smaller its content. Set the desired mode in the display settings.
+
+### Limits
+
+- One monitor per device.
+- No interlaced modes, no rotation by the device, no backlight control.
+- No ARM64 package.
+
+## Supported devices
+
+Vendor specific interfaces (class FF) with these USB vendor ids, the same as in the Linux driver:
+
+| Vendor id | Product id in the Linux driver |
+|---|---|
+| 1d50 | 614d |
+| 16d0 | 10a9 |
+| 1209 | 4fb3 |
+
+These vendor ids are shared by many projects. Whether a device is a GUD display is decided by its GUD descriptor. Another
+device with one of these ids and no driver of its own shows error code 10 instead of 28 once this driver is installed.
+
+## Troubleshooting
+
+- The log is in `C:\ProgramData\GudUsbDisplay\driver.log`.
+- No picture: check in *Settings > System > Display* that the monitor is set to *Extend*.
+- A major Windows upgrade can remove the driver (error code 28 in the Device Manager). Run `install.cmd` again.
+
+## Build
+
+Visual Studio 2022 with the C++ workload and the Windows Driver Kit 10.0.26100 are required.
+
+```powershell
+src\GudTest\build_test.cmd                                   # tests with a simulated device, no WDK needed
+powershell -ExecutionPolicy Bypass -File build.ps1           # creates out\GudUsbDisplay-<version>-x64.zip
+```
+
+| Path | Content |
+|---|---|
+| `src/GudUsbDisplay/Driver.*` | WDF and IddCx part: PnP, USB transport, monitor, swap chain |
+| `src/GudUsbDisplay/GudCore.*` | GUD protocol, pixel formats, scaling, LZ4, EDID, modes |
+| `src/GudTest` | Tests for GudCore |
+| `installer` | Scripts that are shipped with the driver |
+
+GitHub Actions builds every push. Pushing a tag such as `v1.0.0` creates a draft release with the ZIP file.
+
+## License
+
+[Microsoft Public License (MS-PL)](LICENSE), because the driver is based on Microsoft's Indirect Display Driver Sample. See
+[THIRD-PARTY.md](THIRD-PARTY.md).
