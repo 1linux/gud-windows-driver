@@ -33,13 +33,13 @@ cl /nologo /std:c++20 /EHsc /W4 /O2 /MT /guard:cf /utf-8 /DWINVER=0x0A00 /D_UNIC
 cmd /c "$obj\build.cmd"
 if ($LASTEXITCODE) { throw 'Build failed' }
 
-# 1.<year>.<day of year>.<time>, always increasing
-$now = Get-Date
+# 1.<year>.<day of year>.<time>, always increasing. UTC like on GitHub, otherwise local builds would seem newer
+$now = (Get-Date).ToUniversalTime()
 $version = '1.{0}.{1}.{2}' -f ($now.Year % 100), $now.DayOfYear, ($now.Hour * 100 + $now.Minute)
 $driverVer = '{0},{1}' -f $now.ToString('MM/dd/yyyy', [Globalization.CultureInfo]::InvariantCulture), $version
 (Get-Content "$src\GudUsbDisplay.inf") -replace '\$ARCH\$', 'amd64' -replace '\$UMDFVERSION\$', '2.25.0' -replace '^DriverVer=.*', "DriverVer=$driverVer" | Set-Content "$package\GudUsbDisplay.inf" -Encoding Ascii
 (Get-Content "$PSScriptRoot\src\GudPhone\GudPhone.inf") -replace '\$ARCH\$', 'amd64' -replace '^DriverVer=.*', "DriverVer=$driverVer" | Set-Content "$package\GudPhone.inf" -Encoding Ascii
-& "$kit\bin\$sdk\x86\Inf2Cat.exe" "/driver:$package" /os:10_X64 /uselocaltime
+& "$kit\bin\$sdk\x86\Inf2Cat.exe" "/driver:$package" /os:10_X64
 if ($LASTEXITCODE) { throw 'Inf2Cat failed' }
 
 Copy-Item "$PSScriptRoot\installer\*", "$PSScriptRoot\LICENSE", "$PSScriptRoot\THIRD-PARTY.md" $package
