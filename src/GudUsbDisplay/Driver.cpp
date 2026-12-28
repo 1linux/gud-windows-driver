@@ -28,10 +28,20 @@ static constexpr DWORD CONTROL_TIMEOUT_MS = 5000;
 static constexpr DWORD BULK_TIMEOUT_MS = 3000;
 static constexpr DWORD POLL_INTERVAL_MS = 10000; // as defined by GUD_CONNECTOR_FLAGS_POLL_STATUS
 // Linux asks three times right after plugging in and then every POLL_INTERVAL_MS. The first time is
-// AdapterReady, these are the pauses before the other two and before one more after 2.5 s in total: devices may report
-// "disconnected" for the first seconds (thumby-usb-display: 2 s) and would otherwise stay dark until the next interval.
-static constexpr DWORD FIRST_POLL_DELAYS_MS[] = { 270, 80, 2150 };
+// AdapterReady, these are the pauses before the other two and before two more after 2.5 s and 5.5 s in total: devices
+// may report "disconnected" for the first seconds, because Mutter (GNOME) before version 52 ignores displays that are
+// connected at once (GNOME/mutter#4617), and would otherwise stay dark until the next interval.
+static constexpr DWORD FIRST_POLL_DELAYS_MS[] = { 270, 80, 2150, 3000 };
 static constexpr DWORD RETRY_INTERVAL_MS = 500;
+
+// Android phones in accessory mode, the second one with USB debugging
+static constexpr USHORT ACCESSORY_VENDOR_ID = 0x18d1;
+static constexpr USHORT ACCESSORY_PRODUCT_IDS[] = { 0x2d00, 0x2d01 };
+// The app starts after the phone has switched to accessory mode, and Android may ask the user first
+static constexpr DWORD HELLO_WRITE_TIMEOUT_MS = 500;
+static constexpr DWORD HELLO_INTERVAL_MS = 500;
+// Larger transfers are split. A multiple of the packet size, so the phone sees no difference.
+static constexpr size_t MAX_USB_WRITE = 1024 * 1024;
 
 #pragma region Logging
 
@@ -330,6 +340,8 @@ NTSTATUS UsbTransport::Open(WDFDEVICE Device)
     WdfUsbTargetDeviceGetDeviceDescriptor(m_UsbDevice, &Descriptor);
     m_ProductId = Descriptor.idProduct;
     m_SerialIndex = Descriptor.iSerialNumber;
+    m_IsAccessory = Descriptor.idVendor == ACCESSORY_VENDOR_ID &&
+        find(begin(ACCESSORY_PRODUCT_IDS), end(ACCESSORY_PRODUCT_IDS), Descriptor.idProduct) != end(ACCESSORY_PRODUCT_IDS);
 
     // For a function of a composite device this selects the one interface the device node was created for
     WDF_USB_DEVICE_SELECT_CONFIG_PARAMS ConfigParams;
@@ -345,20 +357,26 @@ NTSTATUS UsbTransport::Open(WDFDEVICE Device)
     m_InterfaceNumber = WdfUsbInterfaceGetInterfaceNumber(Interface);
 
     m_BulkOut = nullptr;
-    for (UCHAR i = 0; i < WdfUsbInterfaceGetNumConfiguredPipes(Interface) && !m_BulkOut; i++)
+    m_BulkIn = nullptr;
+    for (UCHAR i = 0; i < WdfUsbInterfaceGetNumConfiguredPipes(Interface); i++)
     {
         WDF_USB_PIPE_INFORMATION PipeInfo;
         WDF_USB_PIPE_INFORMATION_INIT(&PipeInfo);
         const WDFUSBPIPE Pipe = WdfUsbInterfaceGetConfiguredPipe(Interface, i, &PipeInfo);
-        if (PipeInfo.PipeType == WdfUsbPipeTypeBulk && WdfUsbTargetPipeIsOutEndpoint(Pipe))
+        if (PipeInfo.PipeType == WdfUsbPipeTypeBulk && WdfUsbTargetPipeIsOutEndpoint(Pipe) && !m_BulkOut)
         {
             m_BulkOut = Pipe;
+        }
+        if (PipeInfo.PipeType == WdfUsbPipeTypeBulk && WdfUsbTargetPipeIsInEndpoint(Pipe) && !m_BulkIn)
+        {
+            m_BulkIn = Pipe;
+            WdfUsbTargetPipeSetNoMaximumPacketSizeCheck(Pipe);
         }
     }
 
     Gud::Log("USB %04x:%04x interface %u, bulk OUT %s", Descriptor.idVendor, Descriptor.idProduct, m_InterfaceNumber,
         m_BulkOut ? "found" : "MISSING");
-    if (!m_BulkOut)
+    if (!m_BulkOut || (m_IsAccessory && !m_BulkIn))
     {
         return STATUS_DEVICE_CONFIGURATION_ERROR;
     }
@@ -433,7 +451,56 @@ bool UsbTransport::ControlOut(uint8_t Request, uint16_t Value, const void* pData
     return NT_SUCCESS(Control(BmRequestHostToDevice, Request, Value, const_cast<void*>(pData), Size, Transferred)) && Transferred == Size;
 }
 
+bool UsbTransport::Read(vector<uint8_t>& Data)
+{
+    // Does not take m_Lock, a read may wait forever. AllowRead(false) ends it, and the reader is gone before Close.
+    Data.resize(GUD_TUNNEL_READ_SIZE);
+    WDF_MEMORY_DESCRIPTOR Memory;
+    WDF_MEMORY_DESCRIPTOR_INIT_BUFFER(&Memory, Data.data(), (ULONG) Data.size());
+    ULONG Received = 0;
+    const NTSTATUS Status = WdfUsbTargetPipeReadSynchronously(m_BulkIn, WDF_NO_HANDLE, nullptr, &Memory, &Received);
+    Data.resize(NT_SUCCESS(Status) ? Received : 0);
+    if (!NT_SUCCESS(Status))
+    {
+        Gud::Log("reading ended 0x%08x", Status);
+    }
+    return NT_SUCCESS(Status);
+}
+
+void UsbTransport::AllowRead(bool Allow)
+{
+    const WDFIOTARGET Target = WdfUsbTargetPipeGetIoTarget(m_BulkIn);
+    if (Allow)
+    {
+        (void) WdfIoTargetStart(Target);
+    }
+    else
+    {
+        WdfIoTargetStop(Target, WdfIoTargetCancelSentIo);
+    }
+}
+
 bool UsbTransport::BulkOut(const void* pData, size_t Size)
+{
+    return WritePipe(pData, Size, BULK_TIMEOUT_MS, true);
+}
+
+bool UsbTransport::Write(const void* pData, size_t Size)
+{
+    // Only HELLO can meet a phone that does not listen yet
+    const bool IsHello = Size == GUD_TUNNEL_HDR_SIZE + 8 && static_cast<const uint8_t*>(pData)[4] == GUD_TUNNEL_HELLO;
+    for (size_t Offset = 0; Offset < Size; Offset += MAX_USB_WRITE)
+    {
+        if (!WritePipe(static_cast<const uint8_t*>(pData) + Offset, min(MAX_USB_WRITE, Size - Offset),
+                IsHello ? HELLO_WRITE_TIMEOUT_MS : BULK_TIMEOUT_MS, !IsHello))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool UsbTransport::WritePipe(const void* pData, size_t Size, DWORD TimeoutMs, bool LogFailure)
 {
     lock_guard<mutex> Guard(m_Lock);
     if (!m_Open)
@@ -446,7 +513,7 @@ bool UsbTransport::BulkOut(const void* pData, size_t Size)
 
     WDF_REQUEST_SEND_OPTIONS Options;
     WDF_REQUEST_SEND_OPTIONS_INIT(&Options, WDF_REQUEST_SEND_OPTION_TIMEOUT);
-    WDF_REQUEST_SEND_OPTIONS_SET_TIMEOUT(&Options, WDF_REL_TIMEOUT_IN_MS(BULK_TIMEOUT_MS));
+    WDF_REQUEST_SEND_OPTIONS_SET_TIMEOUT(&Options, WDF_REL_TIMEOUT_IN_MS(TimeoutMs));
 
     ULONG Written = 0;
     const NTSTATUS Status = WdfUsbTargetPipeWriteSynchronously(m_BulkOut, WDF_NO_HANDLE, &Options, &Memory, &Written);
@@ -455,13 +522,62 @@ bool UsbTransport::BulkOut(const void* pData, size_t Size)
         return true;
     }
 
-    Gud::Log("bulk transfer of %u bytes failed 0x%08x, %lu written", (unsigned) Size, Status, Written);
+    if (LogFailure)
+    {
+        Gud::Log("bulk transfer of %u bytes failed 0x%08x, %lu written", (unsigned) Size, Status, Written);
+    }
 
     // Clears a stalled endpoint, fails harmlessly if the device is gone
     WDF_REQUEST_SEND_OPTIONS_INIT(&Options, WDF_REQUEST_SEND_OPTION_TIMEOUT);
     WDF_REQUEST_SEND_OPTIONS_SET_TIMEOUT(&Options, WDF_REL_TIMEOUT_IN_MS(CONTROL_TIMEOUT_MS));
     (void) WdfUsbTargetPipeResetSynchronously(m_BulkOut, WDF_NO_HANDLE, &Options);
     return false;
+}
+
+#pragma endregion
+
+#pragma region GudSession
+
+GudSession::GudSession(unique_ptr<UsbTransport> OpenUsb) :
+    pUsb(move(OpenUsb)), Usb(*pUsb), Tunnel(Usb),
+    Display(Usb.IsAccessory() ? static_cast<Gud::ITransport&>(Tunnel) : Usb)
+{
+}
+
+GudSession::~GudSession()
+{
+    StopReading();
+}
+
+void GudSession::StartReading()
+{
+    if (Usb.IsAccessory() && !m_hReadThread.Get())
+    {
+        Usb.AllowRead(true);
+        m_hReadThread.Attach(CreateThread(nullptr, 0, ReadThread, this, 0, nullptr));
+    }
+}
+
+void GudSession::StopReading()
+{
+    if (m_hReadThread.Get())
+    {
+        Usb.AllowRead(false);
+        WaitForSingleObject(m_hReadThread.Get(), INFINITE);
+        m_hReadThread.Close();
+    }
+}
+
+DWORD CALLBACK GudSession::ReadThread(LPVOID Argument)
+{
+    auto* pThis = static_cast<GudSession*>(Argument);
+    vector<uint8_t> Data;
+    while (pThis->Usb.Read(Data))
+    {
+        pThis->Tunnel.Receive(Data.data(), Data.size());
+    }
+    pThis->Tunnel.Disconnect();
+    return 0;
 }
 
 #pragma endregion
@@ -699,6 +815,7 @@ IndirectDeviceContext::IndirectDeviceContext(_In_ WDFDEVICE WdfDevice) :
     m_WdfDevice(WdfDevice)
 {
     m_hStopPolling.Attach(CreateEvent(nullptr, TRUE, FALSE, nullptr));
+    m_hPollNow.Attach(CreateEvent(nullptr, FALSE, FALSE, nullptr));
 }
 
 IndirectDeviceContext::~IndirectDeviceContext()
@@ -708,15 +825,21 @@ IndirectDeviceContext::~IndirectDeviceContext()
 
 NTSTATUS IndirectDeviceContext::PrepareHardware()
 {
-    auto Session = make_shared<GudSession>();
-    const NTSTATUS Status = Session->Usb.Open(m_WdfDevice);
+    auto Usb = make_unique<UsbTransport>();
+    const NTSTATUS Status = Usb->Open(m_WdfDevice);
     if (!NT_SUCCESS(Status))
     {
         return Status;
     }
+    auto Session = make_shared<GudSession>(move(Usb));
 
-    // The INF matches vendor specific interfaces by vendor id. Whether it is a GUD display is decided here.
-    if (!Session->Display.Probe())
+    // The INF matches vendor specific interfaces by vendor id. Whether it is a GUD display is decided here. On a phone
+    // the app has to start first, see ConnectPhone.
+    if (Session->Usb.IsAccessory())
+    {
+        Session->Tunnel.SetNotify([hPollNow = m_hPollNow.Get()] { SetEvent(hPollNow); });
+    }
+    else if (!Session->Display.Probe())
     {
         return STATUS_DEVICE_CONFIGURATION_ERROR;
     }
@@ -732,6 +855,8 @@ void IndirectDeviceContext::ReleaseHardware()
     if (m_Session)
     {
         // Not released here, IddCx callbacks and the swap-chain thread may still use it
+        m_Session->Tunnel.SetNotify(nullptr);
+        m_Session->StopReading();
         m_Session->Usb.Close();
     }
 
@@ -742,15 +867,30 @@ void IndirectDeviceContext::ReleaseHardware()
 
 NTSTATUS IndirectDeviceContext::PowerUp()
 {
+    m_Session->StartReading();
     m_Session->Display.Resume();
 
     // The adapter outlives power transitions, it is only created on the first start
-    return m_Adapter ? STATUS_SUCCESS : InitAdapter();
+    if (!m_Adapter)
+    {
+        return InitAdapter();
+    }
+    if (m_Session->Usb.IsAccessory())
+    {
+        StartPolling(); // needs a new session
+    }
+    return STATUS_SUCCESS;
 }
 
 void IndirectDeviceContext::PowerDown()
 {
     m_Session->Display.Suspend();
+    if (m_Session->Usb.IsAccessory())
+    {
+        StopPolling();
+        m_Session->Tunnel.Bye();
+        m_Session->StopReading();
+    }
 }
 
 void IndirectDeviceContext::ReadIdentity()
@@ -860,26 +1000,91 @@ NTSTATUS IndirectDeviceContext::InitAdapter()
 
 void IndirectDeviceContext::AdapterReady()
 {
+    if (m_Session->Usb.IsAccessory())
+    {
+        StartPolling();
+        return;
+    }
+
     UpdateMonitor(true);
 
-    if (m_Session->Display.NeedsPolling() && !m_hPollThread.Get())
+    if (m_Session->Display.NeedsPolling())
+    {
+        StartPolling();
+    }
+}
+
+void IndirectDeviceContext::StartPolling()
+{
+    if (!m_hPollThread.Get())
     {
         ResetEvent(m_hStopPolling.Get());
+        ResetEvent(m_hPollNow.Get());
         m_hPollThread.Attach(CreateThread(nullptr, 0, PollThread, this, 0, nullptr));
     }
 }
 
+/// Waits for the app and starts a session. False if there is no GUD app or the thread has to stop.
+bool IndirectDeviceContext::ConnectPhone()
+{
+    LARGE_INTEGER Now;
+    QueryPerformanceCounter(&Now);
+    uint32_t Nonce = Now.LowPart;
+
+    const ULONGLONG Begin = GetTickCount64();
+    do
+    {
+        const Gud::HelloResult Result = m_Session->Tunnel.Hello(Nonce++);
+        if (Result == Gud::HelloResult::Ok)
+        {
+            Gud::Log("app connected after %llu ms", GetTickCount64() - Begin);
+            return m_Session->Display.Probe();
+        }
+        if (Result == Gud::HelloResult::NotGud)
+        {
+            Gud::Log("no answer to HELLO, not a GUD app");
+            return false;
+        }
+    }
+    while (WaitForSingleObject(m_hStopPolling.Get(), HELLO_INTERVAL_MS) == WAIT_TIMEOUT); // the user may take long to allow it on the phone
+    Gud::Log("unplugged before the app started");
+    return false;
+}
+
 DWORD CALLBACK IndirectDeviceContext::PollThread(LPVOID Argument)
 {
-    auto* pThis = static_cast<IndirectDeviceContext*>(Argument);
+    static_cast<IndirectDeviceContext*>(Argument)->Poll();
+    return 0;
+}
+
+void IndirectDeviceContext::Poll()
+{
+    const bool IsAccessory = m_Session->Usb.IsAccessory();
+    if (IsAccessory)
+    {
+        if (!ConnectPhone())
+        {
+            return;
+        }
+        UpdateMonitor(true);
+    }
+
+    const HANDLE Events[] = { m_hStopPolling.Get(), m_hPollNow.Get() };
     for (size_t i = 0;; i++)
     {
         const DWORD Delay = i < ARRAYSIZE(FIRST_POLL_DELAYS_MS) ? FIRST_POLL_DELAYS_MS[i] : POLL_INTERVAL_MS;
-        if (WaitForSingleObject(pThis->m_hStopPolling.Get(), Delay) != WAIT_TIMEOUT)
+        const DWORD Result = WaitForMultipleObjects(ARRAYSIZE(Events), Events, FALSE, Delay);
+        if (Result != WAIT_TIMEOUT && Result != WAIT_OBJECT_0 + 1)
         {
-            return 0;
+            return;
         }
-        pThis->UpdateMonitor(false);
+        if (IsAccessory && !m_Session->Tunnel.Connected())
+        {
+            // The app was closed. It only comes back with a new USB connection.
+            MonitorDeparture();
+            return;
+        }
+        UpdateMonitor(false);
     }
 }
 
@@ -902,7 +1107,47 @@ void IndirectDeviceContext::UpdateMonitor(bool Force)
         return;
     }
 
+    if (Connected && m_Monitor && m_Session->Usb.IsAccessory() && TurnMonitor())
+    {
+        return;
+    }
+
     Gud::Log("monitor %s", Connected ? "connected" : "disconnected");
+    MonitorDeparture();
+    if (Connected)
+    {
+        MonitorArrival();
+    }
+}
+
+/// The phone was turned. The monitor stays and only gets another mode: Windows would take a monitor that leaves and comes
+/// back with another size for a new one and mirror the desktop on it.
+bool IndirectDeviceContext::TurnMonitor()
+{
+    Gud::MonitorDescription Description;
+    if (!m_Session->Display.ReadMonitor(ToAscii(m_Name), m_Session->Usb.ProductId(), m_SerialHash, Description))
+    {
+        return false;
+    }
+    WdfObjectGet_IndirectMonitorContextWrapper(m_Monitor)->pContext->SetModes(Description.Modes);
+
+    vector<IDDCX_TARGET_MODE> Modes;
+    for (const auto& Mode : Description.Modes)
+    {
+        Modes.push_back(CreateIddCxTargetMode(Mode));
+    }
+    IDARG_IN_UPDATEMODES Update = {};
+    Update.Reason = IDDCX_UPDATE_REASON_OTHER;
+    Update.TargetModeCount = (UINT) Modes.size();
+    Update.pTargetModes = Modes.data();
+    const NTSTATUS Status = IddCxMonitorUpdateModes(m_Monitor, &Update);
+    Gud::Log("phone turned, now %ux%u, update 0x%08x", Description.Modes[Description.PreferredMode].Width,
+        Description.Modes[Description.PreferredMode].Height, Status);
+    return NT_SUCCESS(Status);
+}
+
+void IndirectDeviceContext::MonitorDeparture()
+{
     if (m_Monitor)
     {
         // Also destroys the monitor object, and with it the swap-chain thread
@@ -913,10 +1158,6 @@ void IndirectDeviceContext::UpdateMonitor(bool Force)
         }
         m_Monitor = nullptr;
     }
-    if (Connected)
-    {
-        MonitorArrival();
-    }
 }
 
 void IndirectDeviceContext::MonitorArrival()
@@ -925,6 +1166,19 @@ void IndirectDeviceContext::MonitorArrival()
     if (!m_Session->Display.ReadMonitor(ToAscii(m_Name), m_Session->Usb.ProductId(), m_SerialHash, Description))
     {
         return;
+    }
+    const auto CurrentModes = Description.Modes;
+    if (m_Session->Usb.IsAccessory())
+    {
+        // The monitor knows both orientations, the display offers the current one, see TurnMonitor
+        for (const auto& Mode : CurrentModes)
+        {
+            const Gud::DesktopMode Turned = { Mode.Height, Mode.Width, Mode.Refresh };
+            if (find(Description.Modes.begin(), Description.Modes.end(), Turned) == Description.Modes.end())
+            {
+                Description.Modes.push_back(Turned);
+            }
+        }
     }
     RememberDescription(Description);
 
@@ -965,12 +1219,12 @@ void IndirectDeviceContext::MonitorArrival()
 
     // Create a new monitor context object and attach it to the Idd monitor object
     auto* pMonitorContextWrapper = WdfObjectGet_IndirectMonitorContextWrapper(MonitorCreateOut.MonitorObject);
-    pMonitorContextWrapper->pContext = new IndirectMonitorContext(m_Session, Description.Modes, Description.PreferredMode);
+    pMonitorContextWrapper->pContext = new IndirectMonitorContext(m_Session, CurrentModes);
 
     // Tell the OS that the monitor has been plugged in
     IDARG_OUT_MONITORARRIVAL ArrivalOut;
     Status = IddCxMonitorArrival(MonitorCreateOut.MonitorObject, &ArrivalOut);
-    Gud::Log("IddCxMonitorArrival 0x%08x, %u desktop mode(s), preferred %ux%u", Status, (unsigned) Description.Modes.size(),
+    Gud::Log("IddCxMonitorArrival 0x%08x, %u desktop mode(s), preferred %ux%u", Status, (unsigned) CurrentModes.size(),
         Description.Modes[Description.PreferredMode].Width, Description.Modes[Description.PreferredMode].Height);
     if (NT_SUCCESS(Status))
     {
@@ -1001,14 +1255,26 @@ void IndirectDeviceContext::CommitModes(const IDARG_IN_COMMITMODES* pInArgs)
 
 #pragma region IndirectMonitorContext
 
-IndirectMonitorContext::IndirectMonitorContext(shared_ptr<GudSession> Session, vector<Gud::DesktopMode> Modes, size_t PreferredMode) :
-    m_Session(Session), m_Modes(Modes), m_PreferredMode(PreferredMode)
+IndirectMonitorContext::IndirectMonitorContext(shared_ptr<GudSession> Session, vector<Gud::DesktopMode> Modes) :
+    m_Session(Session), m_Modes(Modes)
 {
 }
 
 IndirectMonitorContext::~IndirectMonitorContext()
 {
     m_ProcessingThread.reset();
+}
+
+vector<Gud::DesktopMode> IndirectMonitorContext::Modes()
+{
+    lock_guard<mutex> Guard(m_ModesLock);
+    return m_Modes;
+}
+
+void IndirectMonitorContext::SetModes(const vector<Gud::DesktopMode>& Modes)
+{
+    lock_guard<mutex> Guard(m_ModesLock);
+    m_Modes = Modes;
 }
 
 void IndirectMonitorContext::AssignSwapChain(IDDCX_SWAPCHAIN SwapChain, LUID RenderAdapter, HANDLE NewFrameEvent)
@@ -1109,8 +1375,9 @@ NTSTATUS GudMonitorGetDefaultModes(IDDCX_MONITOR MonitorObject, const IDARG_IN_G
 _Use_decl_annotations_
 NTSTATUS GudMonitorQueryModes(IDDCX_MONITOR MonitorObject, const IDARG_IN_QUERYTARGETMODES* pInArgs, IDARG_OUT_QUERYTARGETMODES* pOutArgs)
 {
-    // The OS offers the intersection of monitor modes and target modes. Both are the same here.
-    const auto& Modes = WdfObjectGet_IndirectMonitorContextWrapper(MonitorObject)->pContext->Modes();
+    // The OS offers the intersection of monitor modes and target modes. Both are the same, except that the monitor
+    // description of a phone also contains the other orientation.
+    const auto Modes = WdfObjectGet_IndirectMonitorContextWrapper(MonitorObject)->pContext->Modes();
 
     pOutArgs->TargetModeBufferOutputCount = (UINT) Modes.size();
     if (pInArgs->TargetModeBufferInputCount >= Modes.size())

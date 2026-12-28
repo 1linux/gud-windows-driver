@@ -21,10 +21,15 @@
   <ItemGroup>
     <ClCompile Include="Driver.cpp" />
     <ClCompile Include="GudCore.cpp" />
+    <ClCompile Include="tunnel.cpp" />
+    <ClCompile Include="TunnelTransport.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="Driver.h" />
     <ClInclude Include="GudCore.h" />
+    <ClInclude Include="gud_tunnel.h" />
+    <ClInclude Include="tunnel.hpp" />
+    <ClInclude Include="TunnelTransport.h" />
     <ClInclude Include="GudProtocol.h" />
     <ClInclude Include="Trace.h" />
   </ItemGroup>

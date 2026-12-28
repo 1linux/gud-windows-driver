@@ -3,7 +3,7 @@
 Use [GUD (Generic USB Display)](https://github.com/notro/gud) devices as monitors on Windows. Linux has a driver for them in
 the kernel, this is the counterpart for Windows 10 and 11.
 
-Plug the display in and it appears as a normal monitor in the Windows display settings. No helper program is needed.
+Plug the display in and it appears as a normal monitor in the Windows display settings. No helper program is needed, except for phones.
 
 Tested with a [Thumby running thumby-usb-display](https://github.com/1linux/thumby-usb-display) (72x40, 1 bit) on Windows 11.
 Other GUD devices, such as a Raspberry Pi with the GUD image, should work but have not been tested yet. Reports are welcome.
@@ -37,9 +37,9 @@ company, policies may forbid self-signed drivers.
 - Reads resolution, pixel format, EDID and connector state from the device, nothing is specific to one model.
 - Runs one instance per device.
 - Sends only changed areas, LZ4 compressed if the device supports it.
-- Follows the connector state: three queries right after plugging in like Linux, one after 2.5 seconds, then one every
-  10 seconds, if the device asks for polling. The query after 2.5 seconds is for devices that report "disconnected" at
-  first, such as the Thumby since firmware 0.5.
+- Follows the connector state: three queries right after plugging in like Linux, two more after 2.5 and 5.5 seconds, then
+  one every 10 seconds, if the device asks for polling. The two extra queries are for devices that report "disconnected"
+  at first, such as the Thumby since firmware 0.5.
 - **Small displays:** Windows does not accept very small monitors. For displays below 640x480 the driver offers integer
   multiples and scales them down. A 72x40 display is offered as 288x160 up to 1728x960, 864x480 by default. The larger the
   desktop, the smaller its content. Set the desired mode in the display settings.
@@ -59,9 +59,32 @@ Vendor specific interfaces (class FF) with these USB vendor ids, the same as in 
 | 1d50 | 614d |
 | 16d0 | 10a9 |
 | 1209 | 4fb3 |
+| 18d1 | 2d00, 2d01 (Android phones, see below) |
 
 These vendor ids are shared by many projects. Whether a device is a GUD display is decided by its GUD descriptor. Another
 device with one of these ids and no driver of its own shows error code 10 instead of 28 once this driver is installed.
+
+### Android phones
+
+Work in progress, tested with a Datalogic Memor 20 (Android 9). A phone or tablet with the app from
+[gud-android](https://github.com/1linux/gud-android) becomes a monitor over USB. There is no release with phone support
+yet, so build the driver yourself for now:
+
+1. Install the app on the phone.
+2. Plug in the phone. `GudPhone.exe` asks once per phone whether it should be a display. Change it later with the icon next
+   to the clock.
+
+`install.cmd` installs `GudPhone.exe` and starts it with Windows. It switches the phone to accessory mode and lets the
+desktop follow when the phone is turned. Phones that were not chosen stay as they are.
+
+Without USB debugging Windows uses the phone for files and lets no other program reach it. For a chosen phone GudPhone
+therefore replaces that driver with WinUSB, only for this phone and after an administrator prompt. Windows then no longer
+shows its files until the phone is unchecked in the menu, which also ends the display at once. If the USB settings of the
+phone are changed, the question can come again. With USB debugging no driver is replaced, but `adb` can get in the way, as
+only one program can use a phone.
+
+GUD runs through a tunnel, because Android gives apps no access to USB control requests. The driver installs for every
+phone in accessory mode, but sends nothing more if no GUD app answers.
 
 ## Troubleshooting
 
@@ -82,7 +105,10 @@ powershell -ExecutionPolicy Bypass -File build.ps1           # creates out\GudUs
 |---|---|
 | `src/GudUsbDisplay/Driver.*` | WDF and IddCx part: PnP, USB transport, monitor, swap chain |
 | `src/GudUsbDisplay/GudCore.*` | GUD protocol, pixel formats, scaling, LZ4, EDID, modes |
-| `src/GudTest` | Tests for GudCore |
+| `src/GudUsbDisplay/TunnelTransport.*` | GUD through the tunnel of the Android app |
+| `src/GudUsbDisplay/tunnel.*`, `gud_tunnel.h` | Tunnel messages, unchanged copies from gud-android |
+| `src/GudPhone` | Notification area program for phones |
+| `src/GudTest` | Tests for GudCore and the tunnel |
 | `installer` | Scripts that are shipped with the driver |
 
 GitHub Actions builds every push. Pushing a tag such as `v1.0.0` creates a draft release with the ZIP file.

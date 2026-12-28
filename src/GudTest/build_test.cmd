@@ -5,5 +5,5 @@ for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\
 call "%VS%\VC\Auxiliary\Build\vcvars64.bat" >nul || exit /b 1
 set OUT=%TEMP%\GudTest
 if not exist "%OUT%" mkdir "%OUT%"
-cl /nologo /std:c++17 /EHsc /W4 /O2 /fsanitize=address /Zi /Fo"%OUT%\\" /Fd"%OUT%\\" /Fe"%OUT%\GudTest.exe" "%~dp0main.cpp" "%~dp0..\GudUsbDisplay\GudCore.cpp" || exit /b 1
+cl /nologo /std:c++20 /EHsc /W4 /O2 /fsanitize=address /Zi /Fo"%OUT%\\" /Fd"%OUT%\\" /Fe"%OUT%\GudTest.exe" "%~dp0main.cpp" "%~dp0tunnel_test.cpp" "%~dp0..\GudUsbDisplay\GudCore.cpp" "%~dp0..\GudUsbDisplay\TunnelTransport.cpp" "%~dp0..\GudUsbDisplay\tunnel.cpp" || exit /b 1
 "%OUT%\GudTest.exe"

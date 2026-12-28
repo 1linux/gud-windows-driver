@@ -1,8 +1,8 @@
 <#
-Installs the GUD USB display driver.
+Installs the GUD USB display driver and GudPhone.exe, the program for phones, which then starts with Windows.
 
 The driver has no Microsoft signature. This script therefore creates a certificate that exists only on this PC, signs the
-driver catalog with it, makes Windows trust it, and deletes the private key right away, so nothing else can be signed.
+driver catalogs with it, makes Windows trust it, and deletes the private key right away, so nothing else can be signed.
 uninstall.ps1 removes the driver and the certificate.
 
   -Force  install even if a check says that it will probably not work
@@ -11,7 +11,9 @@ uninstall.ps1 removes the driver and the certificate.
 param([switch]$Force, [switch]$Pause)
 $ErrorActionPreference = 'Stop'
 $subject = 'CN=GUD USB Display (self-signed on this PC)'
-$files = 'GudUsbDisplay.dll', 'GudUsbDisplay.inf', 'gudusbdisplay.cat'
+$catalogs = 'gudusbdisplay.cat', 'gudphone.cat'
+$files = @('GudUsbDisplay.dll', 'GudUsbDisplay.inf', 'GudPhone.inf', 'GudPhone.exe') + $catalogs
+$programDir = Join-Path $env:ProgramFiles 'GudUsbDisplay'
 $logDir = Join-Path $env:ProgramData 'GudUsbDisplay'
 # In the source tree the driver is in out\package after build.ps1, in the ZIP file it is next to this script
 $source = $PSScriptRoot
@@ -42,6 +44,8 @@ if (-not (Test-Admin)) {
     if ($Pause) { $arguments += ' -Pause' }
     try { $process = Start-Process powershell.exe $arguments -Verb RunAs -Wait -PassThru }
     catch { Write-Host 'Administrator rights are required.' -ForegroundColor Red; exit 1 }
+    # Started from here, because it must not have administrator rights
+    if ($process.ExitCode -eq 0) { Start-Process (Join-Path $programDir 'GudPhone.exe') }
     exit $process.ExitCode
 }
 
@@ -73,29 +77,40 @@ try {
         $store.Add((New-Object Security.Cryptography.X509Certificates.X509Certificate2(, $cert.RawData)))
         $store.Close()
     }
-    $signature = Set-AuthenticodeSignature -FilePath (Join-Path $stage 'gudusbdisplay.cat') -Certificate $cert -HashAlgorithm SHA256
+    $signatures = @($catalogs | ForEach-Object { Set-AuthenticodeSignature -FilePath (Join-Path $stage $_) -Certificate $cert -HashAlgorithm SHA256 })
     Remove-Item "Cert:\LocalMachine\My\$($cert.Thumbprint)" -DeleteKey
     # New-SelfSignedCertificate also leaves a copy in the intermediate store
     Get-ChildItem Cert:\LocalMachine\CA | Where-Object Thumbprint -eq $cert.Thumbprint | Remove-Item
-    if ($signature.Status -ne 'Valid') { throw "Signing failed: $($signature.StatusMessage)" }
+    foreach ($signature in $signatures) { if ($signature.Status -ne 'Valid') { throw "Signing failed: $($signature.StatusMessage)" } }
 
-    Write-Host '3/4 Installing the driver'
+    Write-Host '3/4 Installing'
     # The driver writes its log only if this directory exists. S-1-5-19 is LocalService, the account it runs as.
     New-Item -ItemType Directory -Force $logDir | Out-Null
     icacls $logDir /grant '*S-1-5-19:(OI)(CI)M' | Out-Null
-    $before = @(Get-ChildItem "$env:SystemRoot\INF\oem*.inf" | Where-Object { Select-String -Path $_.FullName -Pattern 'CatalogFile=GudUsbDisplay.cat' -SimpleMatch -Quiet } | ForEach-Object Name)
-    $output = pnputil /add-driver (Join-Path $stage 'GudUsbDisplay.inf') /install
-    $code = $LASTEXITCODE
-    $output | Where-Object { $_ } | ForEach-Object { Write-Host "    $_" }
-    # 259: added, but no connected device needed it. 3010: restart required.
-    if ($code -notin 0, 259, 3010) { throw "pnputil failed with code $code." }
-    $installed = $true
-    $published = [regex]::Match(($output -join "`n"), 'oem\d+\.inf').Value
-    if ($published) {
+    $before = @(Get-ChildItem "$env:SystemRoot\INF\oem*.inf" | Where-Object { Select-String -Path $_.FullName -Pattern '^CatalogFile=(GudUsbDisplay|GudPhone)\.cat' -Quiet } | ForEach-Object Name)
+    $published = @()
+    $restart = $false
+    foreach ($inf in 'GudUsbDisplay.inf', 'GudPhone.inf') {
+        $output = pnputil /add-driver (Join-Path $stage $inf) /install
+        $code = $LASTEXITCODE
+        $output | Where-Object { $_ } | ForEach-Object { Write-Host "    $_" }
+        # 259: added, but no connected device needed it. 3010: restart required.
+        if ($code -notin 0, 259, 3010) { throw "pnputil failed with code $code for $inf." }
+        $installed = $true
+        $restart = $restart -or $code -eq 3010
+        $published += [regex]::Match(($output -join "`n"), 'oem\d+\.inf').Value
+    }
+    if ($published -notcontains '') {
         # Older packages, pnputil keeps one that is still in use
-        $before | Where-Object { $_ -ne $published } | ForEach-Object { pnputil /delete-driver $_ | Out-Null }
+        $before | Where-Object { $_ -notin $published } | ForEach-Object { pnputil /delete-driver $_ | Out-Null }
         Remove-Certificates $cert.Thumbprint
     }
+
+    Get-Process GudPhone -ErrorAction SilentlyContinue | Stop-Process -Force
+    Start-Sleep -Milliseconds 500
+    New-Item -ItemType Directory -Force $programDir | Out-Null
+    Copy-Item (Join-Path $stage 'GudPhone.exe') $programDir -Force
+    Set-ItemProperty HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run GudPhone "`"$programDir\GudPhone.exe`""
 
     Write-Host '4/4 Looking for displays'
     $devices = @()
@@ -109,7 +124,7 @@ try {
         if ($device.Status -eq 'OK') { Write-Host "Done. Display is running: $($device.InstanceId)" -ForegroundColor Green }
         else { Write-Host "Installed, but the display reports $($device.Problem): $($device.InstanceId)`nSee $logDir\driver.log" -ForegroundColor Yellow }
     }
-    if ($code -eq 3010) { Write-Host 'Please restart Windows.' -ForegroundColor Yellow }
+    if ($restart) { Write-Host 'Please restart Windows.' -ForegroundColor Yellow }
 }
 catch {
     $exitCode = 1

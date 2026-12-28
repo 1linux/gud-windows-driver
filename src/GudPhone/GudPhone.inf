@@ -1,0 +1,41 @@
+;
+; GudPhone.inf - gives a phone the WinUSB driver, so that GudPhone.exe can switch it without USB debugging
+;
+; The id below belongs to no device on purpose: Windows never picks this driver by itself. GudPhone.exe assigns it to the
+; phones that the user has chosen, one by one. The class is that of the MTP driver it replaces, Windows offers no others.
+;
+
+[Version]
+PnpLockDown=1
+Signature="$Windows NT$"
+ClassGUID = {EEC5AD98-8080-425F-922A-DABF3DE3F69A}
+Class = WPD
+Provider=%ManufacturerName%
+CatalogFile=GudPhone.cat
+DriverVer= ; set by build.ps1
+
+[Manufacturer]
+%ManufacturerName%=Standard,NT$ARCH$.10.0...18362
+
+[Standard.NT$ARCH$.10.0...18362]
+%DeviceName%=GudPhone_Install, USB\GUDPHONE_CHOSEN_BY_USER
+
+[GudPhone_Install.NT]
+Include=winusb.inf
+Needs=WINUSB.NT
+
+[GudPhone_Install.NT.HW]
+Include=winusb.inf
+Needs=WINUSB.NT.HW
+AddReg=GudPhone_Interface
+
+[GudPhone_Install.NT.Services]
+Include=winusb.inf
+Needs=WINUSB.NT.Services
+
+[GudPhone_Interface]
+HKR,,DeviceInterfaceGUIDs,0x00010000,"{b86c04c8-27bf-4c37-a556-5a1b3df2e2c2}"
+
+[Strings]
+ManufacturerName="GUD USB Display"
+DeviceName="Android phone as a display (GUD)"

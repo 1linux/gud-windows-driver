@@ -14,13 +14,14 @@
 #include <avrt.h>
 #include <wrl.h>
 
+#include <algorithm>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
 
 #include "Trace.h"
-#include "GudCore.h"
+#include "TunnelTransport.h"
 
 namespace Microsoft
 {
@@ -37,9 +38,10 @@ namespace Microsoft
 namespace GudDriver
 {
     /// <summary>
-    /// GUD transport on top of the WDF USB I/O target.
+    /// GUD transport on top of the WDF USB I/O target. For an Android phone in accessory mode it is only the pipe
+    /// below Gud::TunnelTransport.
     /// </summary>
-    class UsbTransport : public Gud::ITransport
+    class UsbTransport : public Gud::ITransport, public Gud::IPipe
     {
     public:
         /// Opens the USB interface this device node stands for and looks for its bulk OUT endpoint.
@@ -48,6 +50,14 @@ namespace GudDriver
         /// Waits for a running transfer. All later transfers fail, so the WDF handles are no longer touched.
         void Close();
 
+        /// True if GUD has to go through the tunnel.
+        bool IsAccessory() const { return m_IsAccessory; }
+
+        /// Waits for data from an accessory. False if there will be none any more.
+        bool Read(std::vector<uint8_t>& Data);
+        /// Allows Read, or ends a running one and refuses more until it is allowed again.
+        void AllowRead(bool Allow);
+
         USHORT ProductId() const { return m_ProductId; }
         UCHAR InterfaceNumber() const { return m_InterfaceNumber; }
         std::wstring SerialNumber();
@@ -55,14 +65,18 @@ namespace GudDriver
         bool ControlIn(uint8_t Request, uint16_t Value, void* pData, size_t Size, size_t& Received) override;
         bool ControlOut(uint8_t Request, uint16_t Value, const void* pData, size_t Size) override;
         bool BulkOut(const void* pData, size_t Size) override;
+        bool Write(const void* pData, size_t Size) override;
 
     private:
+        bool WritePipe(const void* pData, size_t Size, DWORD TimeoutMs, bool LogFailure);
         NTSTATUS Control(WDF_USB_BMREQUEST_DIRECTION Direction, uint8_t Request, uint16_t Value, void* pData, size_t Size, ULONG& Transferred);
 
         std::mutex m_Lock;
         bool m_Open = false;
         WDFUSBDEVICE m_UsbDevice = nullptr;
         WDFUSBPIPE m_BulkOut = nullptr;
+        WDFUSBPIPE m_BulkIn = nullptr;
+        bool m_IsAccessory = false;
         UCHAR m_InterfaceNumber = 0;
         USHORT m_ProductId = 0;
         UCHAR m_SerialIndex = 0;
@@ -73,8 +87,21 @@ namespace GudDriver
     /// </summary>
     struct GudSession
     {
-        UsbTransport Usb;
-        Gud::Display Display{ Usb };
+        explicit GudSession(std::unique_ptr<UsbTransport> OpenUsb);
+        ~GudSession();
+
+        /// Accessory only: receives data between Start and Stop.
+        void StartReading();
+        void StopReading();
+
+        std::unique_ptr<UsbTransport> pUsb;
+        UsbTransport& Usb;
+        Gud::TunnelTransport Tunnel;
+        Gud::Display Display;
+
+    private:
+        static DWORD CALLBACK ReadThread(LPVOID Argument);
+        Microsoft::WRL::Wrappers::Thread m_hReadThread;
     };
 
     /// <summary>
@@ -141,7 +168,12 @@ namespace GudDriver
         void ReadIdentity();
         void UpdateMonitor(bool Force);
         void MonitorArrival();
+        bool TurnMonitor();
+        void MonitorDeparture();
+        void StartPolling();
         void StopPolling();
+        bool ConnectPhone();
+        void Poll();
         static DWORD CALLBACK PollThread(LPVOID Argument);
 
         WDFDEVICE m_WdfDevice;
@@ -155,24 +187,26 @@ namespace GudDriver
 
         Microsoft::WRL::Wrappers::Thread m_hPollThread;
         Microsoft::WRL::Wrappers::Event m_hStopPolling;
+        Microsoft::WRL::Wrappers::Event m_hPollNow;
     };
 
     class IndirectMonitorContext
     {
     public:
-        IndirectMonitorContext(std::shared_ptr<GudSession> Session, std::vector<Gud::DesktopMode> Modes, size_t PreferredMode);
+        IndirectMonitorContext(std::shared_ptr<GudSession> Session, std::vector<Gud::DesktopMode> Modes);
         virtual ~IndirectMonitorContext();
 
         void AssignSwapChain(IDDCX_SWAPCHAIN SwapChain, LUID RenderAdapter, HANDLE NewFrameEvent);
         void UnassignSwapChain();
 
-        const std::vector<Gud::DesktopMode>& Modes() const { return m_Modes; }
-        size_t PreferredMode() const { return m_PreferredMode; }
+        /// What the display can show at the moment.
+        std::vector<Gud::DesktopMode> Modes();
+        void SetModes(const std::vector<Gud::DesktopMode>& Modes);
 
     private:
         std::shared_ptr<GudSession> m_Session;
+        std::mutex m_ModesLock;
         std::vector<Gud::DesktopMode> m_Modes;
-        size_t m_PreferredMode;
         std::unique_ptr<SwapChainProcessor> m_ProcessingThread;
     };
 }

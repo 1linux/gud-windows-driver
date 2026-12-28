@@ -26,8 +26,9 @@ Set-Content "$obj\tmh\Driver.tmh" ''
 @echo off
 call "$vs\VC\Auxiliary\Build\vcvars64.bat" $sdk >nul
 cd /d "$obj"
-cl /nologo /c /std:c++17 /EHsc /W4 /wd4005 /wd4324 /O2 /MT /guard:cf /GS /D_WIN64 /D_AMD64_ /DAMD64 /D_UNICODE /DUNICODE /D_ATL_NO_WIN_SUPPORT /DUMDF_DRIVER /DUMDF_VERSION_MAJOR=2 /DUMDF_VERSION_MINOR=25 /DIDDCX_VERSION_MAJOR=1 /DIDDCX_VERSION_MINOR=4 /DIDDCX_MINIMUM_VERSION_REQUIRED=4 /DNTDDI_VERSION=0x0A000006 /D_WIN32_WINNT=0x0A00 /I tmh /I "$kit\Include\wdf\umdf\2.25" /I "$kit\Include\$sdk\um\iddcx\1.4" /I "$kit\Include\$sdk\um" /I "$kit\Include\$sdk\shared" "$src\Driver.cpp" "$src\GudCore.cpp" || exit /b 1
-link /nologo /dll /guard:cf /out:"$package\GudUsbDisplay.dll" /implib:GudUsbDisplay.lib Driver.obj GudCore.obj /libpath:"$kit\Lib\wdf\umdf\x64\2.25" /libpath:"$kit\Lib\$sdk\um\x64\iddcx\1.4" /libpath:"$kit\Lib\$sdk\um\x64" WdfDriverStubUm.lib iddcxstub.lib OneCoreUAP.lib avrt.lib ntdll.lib || exit /b 1
+cl /nologo /c /std:c++20 /EHsc /W4 /wd4005 /wd4324 /O2 /MT /guard:cf /GS /D_WIN64 /D_AMD64_ /DAMD64 /D_UNICODE /DUNICODE /D_ATL_NO_WIN_SUPPORT /DUMDF_DRIVER /DUMDF_VERSION_MAJOR=2 /DUMDF_VERSION_MINOR=25 /DIDDCX_VERSION_MAJOR=1 /DIDDCX_VERSION_MINOR=4 /DIDDCX_MINIMUM_VERSION_REQUIRED=4 /DNTDDI_VERSION=0x0A000006 /D_WIN32_WINNT=0x0A00 /I tmh /I "$kit\Include\wdf\umdf\2.25" /I "$kit\Include\$sdk\um\iddcx\1.4" /I "$kit\Include\$sdk\um" /I "$kit\Include\$sdk\shared" "$src\Driver.cpp" "$src\GudCore.cpp" "$src\TunnelTransport.cpp" "$src\tunnel.cpp" || exit /b 1
+link /nologo /dll /guard:cf /out:"$package\GudUsbDisplay.dll" /implib:GudUsbDisplay.lib Driver.obj GudCore.obj TunnelTransport.obj tunnel.obj /libpath:"$kit\Lib\wdf\umdf\x64\2.25" /libpath:"$kit\Lib\$sdk\um\x64\iddcx\1.4" /libpath:"$kit\Lib\$sdk\um\x64" WdfDriverStubUm.lib iddcxstub.lib OneCoreUAP.lib avrt.lib ntdll.lib || exit /b 1
+cl /nologo /std:c++20 /EHsc /W4 /O2 /MT /guard:cf /utf-8 /DWINVER=0x0A00 /D_UNICODE /DUNICODE /Fe"$package\GudPhone.exe" "$PSScriptRoot\src\GudPhone\main.cpp" /link /manifest:embed || exit /b 1
 "@ | Set-Content "$obj\build.cmd" -Encoding Default
 cmd /c "$obj\build.cmd"
 if ($LASTEXITCODE) { throw 'Build failed' }
@@ -37,6 +38,7 @@ $now = Get-Date
 $version = '1.{0}.{1}.{2}' -f ($now.Year % 100), $now.DayOfYear, ($now.Hour * 100 + $now.Minute)
 $driverVer = '{0},{1}' -f $now.ToString('MM/dd/yyyy', [Globalization.CultureInfo]::InvariantCulture), $version
 (Get-Content "$src\GudUsbDisplay.inf") -replace '\$ARCH\$', 'amd64' -replace '\$UMDFVERSION\$', '2.25.0' -replace '^DriverVer=.*', "DriverVer=$driverVer" | Set-Content "$package\GudUsbDisplay.inf" -Encoding Ascii
+(Get-Content "$PSScriptRoot\src\GudPhone\GudPhone.inf") -replace '\$ARCH\$', 'amd64' -replace '^DriverVer=.*', "DriverVer=$driverVer" | Set-Content "$package\GudPhone.inf" -Encoding Ascii
 & "$kit\bin\$sdk\x86\Inf2Cat.exe" "/driver:$package" /os:10_X64 /uselocaltime
 if ($LASTEXITCODE) { throw 'Inf2Cat failed' }
 

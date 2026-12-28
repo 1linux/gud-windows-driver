@@ -26,6 +26,10 @@ DriverVer= ; set by stampinf
 %DeviceName%=GudUsbDisplay_Install, USB\COMPAT_VID_1D50&Class_FF
 %DeviceName%=GudUsbDisplay_Install, USB\COMPAT_VID_16D0&Class_FF
 %DeviceName%=GudUsbDisplay_Install, USB\COMPAT_VID_1209&Class_FF
+; Android phones in accessory mode, without and with USB debugging. The latter is a composite device, MI_01 is debugging.
+; The driver asks the app whether it is a GUD display.
+%DeviceName%=GudUsbDisplay_Install, USB\VID_18D1&PID_2D00
+%DeviceName%=GudUsbDisplay_Install, USB\VID_18D1&PID_2D01&MI_00
 
 [SourceDisksFiles]
 GudUsbDisplay.dll=1
