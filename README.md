@@ -16,10 +16,7 @@ Other GUD devices, such as a Raspberry Pi with the GUD image, should work but ha
 
 ## Install
 
-There is no release yet. Until then take the ZIP file from the newest successful run under [Actions](../../actions)
-(artifact `GudUsbDisplay-x64`, needs a GitHub account) or [build it yourself](#build).
-
-1. **Extract** the ZIP file. The artifact contains another ZIP file, extract that too.
+1. Download the ZIP file from the [latest release](../../releases/latest) and **extract it**.
 2. Double-click `install.cmd` and confirm the administrator prompt.
 3. Plug in the display.
 
@@ -80,7 +77,8 @@ device with one of these ids and no driver of its own shows error code 10 instea
 Work in progress, so far only tested with one device. A phone or tablet with the app from
 [gud-android](https://github.com/1linux/gud-android) becomes a monitor over USB:
 
-1. Install the app on the phone.
+1. On the phone, open <https://github.com/1linux/gud-android/releases/latest>, download `gud-display.apk` and
+   install it.
 2. Plug in the phone. `GudPhone.exe` asks once per phone whether it should be a display. Change it later with the icon next
    to the clock.
 3. If Android asks whether to open the app, allow it. The picture appears after about six seconds. If the app keeps waiting

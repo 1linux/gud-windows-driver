@@ -56,7 +56,7 @@ DEFINE_GUID(GUID_FILES, 0x6ac27878, 0xa6fa, 0x4155, 0xba, 0x85, 0xf9, 0x8f, 0x49
 
 // The app's manifest names the first two and the version (index 3)
 static const char* const s_Strings[] = { "gud-aoa", "GUD Display", "GUD display over Android accessory", "1",
-    "https://github.com/notro/gud/wiki", "1" };
+    "https://github.com/1linux/gud-android/releases/latest", "1" }; // Android offers this address if the app is missing
 
 static const wchar_t s_Class[] = L"GudPhone";
 static const wchar_t s_PhonesKey[] = L"Software\\GudUsbDisplay\\Phones"; // name: serial number, value: Choice
@@ -492,6 +492,7 @@ static void AskForNewPhones()
         Dialog.pszWindowTitle = Text(L"Handy als Bildschirm", L"Phone as a display");
         Dialog.pszMainInstruction = Text(L"Handy oder Tablet als Bildschirm?", L"Phone or tablet as a display?");
         Dialog.pszContent = Content.c_str();
+        Dialog.pszFooter = Text(L"App für das Gerät: github.com/1linux/gud-android/releases/latest", L"App for the device: github.com/1linux/gud-android/releases/latest");
         Dialog.cButtons = ARRAYSIZE(Buttons);
         Dialog.pButtons = Buttons;
         // A program in the background may not take the focus, but it may stay on top
